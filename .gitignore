@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+test-results/
+playwright-report/
+/.briefready.sqlite3*
+.gravitas/
