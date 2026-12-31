@@ -43,7 +43,7 @@ class ApiTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
-        self.enterContext(patch.dict(os.environ, BR_GEMINI_VERIFIED="0"))
+        self.enterContext(patch.dict(os.environ, BR_PRIMARY_PROVIDER="groq", BR_GEMINI_VERIFIED="0"))
         self.enterContext(patch.object(limits, "ledger", limits.Ledger(self.directory / "tests.db")))
 
     @classmethod
@@ -168,7 +168,11 @@ class ApiTests(unittest.TestCase):
             return httpx.Response(200, json={"usage": {"total_tokens": 600},
                                              "choices": [{"finish_reason": "stop", "message": {"content": data}}]})
 
-        data = website().model_dump_json()
+        data = json.dumps({
+            "detected_type": "website",
+            "findings": [f.model_dump() for f in website().findings],
+            "counterevidence": [],
+        })
         bad = response(data.replace("five-page", "invented"))
         post.side_effect = [bad, response(data)]
         status, result = self.analyze({"text": SAMPLE})

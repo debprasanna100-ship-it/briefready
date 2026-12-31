@@ -14,3 +14,10 @@ test-results/
 playwright-report/
 /.briefready.sqlite3*
 .gravitas/
+
+# Ledger transfers, SQLite sidecars and local Railway state
+*.sqlite3*
+*.sqlite
+*.db
+*.backup
+.railway/

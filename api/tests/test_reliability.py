@@ -16,8 +16,17 @@ from tests.checkpoint import SIMPLE, CONFLICT, verify
 from app.schemas import Question
 
 
+def hybrid_json(data=None):
+    src = data or website()
+    return json.dumps({
+        "detected_type": src.detected_type,
+        "findings": [f.model_dump() for f in src.findings],
+        "counterevidence": [],
+    })
+
+
 def success(gemini=False, finish=None, content=None):
-    content = content or website().model_dump_json()
+    content = content or hybrid_json()
     if gemini:
         return httpx.Response(200, json={"candidates": [{
             "finishReason": finish or "STOP", "content": {"parts": [{"text": content}]}
@@ -35,10 +44,12 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(limits, "ledger", self.db))
         self.enterContext(patch.dict(os.environ, {
             "GROQ_API_KEY": "mock-primary", "GEMINI_API_KEY": "mock-secondary",
-            "BR_GEMINI_VERIFIED": "1", "BR_GEMINI_RPM": "4", "BR_GEMINI_RPD": "100",
+            "BR_PRIMARY_PROVIDER": "groq", "BR_GEMINI_VERIFIED": "0", "BR_GEMINI_RPM": "4", "BR_GEMINI_RPD": "100",
             "BR_GEMINI_TPM": "100000", "BR_GEMINI_TPD": "200000",
         }))
         self.post = self.enterContext(patch("httpx.AsyncClient.post"))
+        # Preserve historical fallback simulations without a runtime activation flag.
+        self.enterContext(patch.object(limits, "gemini_enabled", return_value=True))
         self.request = AnalysisRequest(text=SAMPLE)
 
     async def test_cafes_through_fallback(self):
@@ -67,7 +78,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
                 if not value:
                     data.questions.append(Question(text="Please clarify", priority="high",
                                                    finding_ids=[finding.id]))
-            self.post.side_effect = [httpx.Response(503), success(True, content=data.model_dump_json())]
+            self.post.side_effect = [httpx.Response(503), success(True, content=hybrid_json(data))]
             result = await analysis.run(AnalysisRequest(text=source))
             verify(case, result)
 
@@ -152,7 +163,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
             await analysis.run(self.request)
         self.assertEqual(self.post.await_count, 1)
         self.now += 62
-        with patch.dict(os.environ, BR_GEMINI_VERIFIED="0"):
+        with patch.object(limits, "gemini_enabled", return_value=False):
             self.post.return_value = httpx.Response(503)
             with self.assertRaises(p.AnalysisUnavailable):
                 await analysis.run(self.request)
@@ -171,7 +182,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_third_call_or_unverified_result(self):
         for second in [httpx.Response(503), success(True, "MAX_TOKENS"),
-                       success(True, content=website().model_dump_json().replace("modern", "fake"))]:
+                       success(True, content=hybrid_json().replace("modern", "fake"))]:
             self.now += 86401
             self.post.reset_mock()
             self.post.side_effect = [httpx.Response(502), second]
@@ -289,7 +300,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         self.post.assert_not_awaited()
 
     async def test_provider_cooldown_backoff(self):
-        with patch.dict(os.environ, BR_GEMINI_VERIFIED="0"):
+        with patch.object(limits, "gemini_enabled", return_value=False):
             self.post.return_value = httpx.Response(503)
             for delay in (15, 30, 60, 60):
                 with self.assertRaises(p.Temporary):
@@ -303,7 +314,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         data = website()
         data.findings = [data.findings[3]]
         data.questions = []
-        self.post.side_effect = [httpx.Response(503), success(True, content=data.model_dump_json())]
+        self.post.side_effect = [httpx.Response(503), success(True, content=hybrid_json(data))]
         result = await analysis.run(AnalysisRequest(text=SAMPLE, mode="general"))
         self.assertIsNone(result.readiness)
         self.now += 61

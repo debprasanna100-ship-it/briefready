@@ -1,16 +1,18 @@
 """Explicit live check. Excluded from automatic test discovery."""
 import asyncio
-import os
 
 import httpx
 
+from app import provider
 from app.main import app
 from tests.test_analysis import SAMPLE
 
 
 async def main():
-    if not os.getenv("GROQ_API_KEY", "").strip():
-        raise SystemExit("Live check blocked: GROQ_API_KEY is missing.")
+    try:
+        provider.primary()
+    except provider.AnalysisUnavailable:
+        raise SystemExit("Live check blocked by invalid primary configuration.") from None
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://localhost"
     ) as client:

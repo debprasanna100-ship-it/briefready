@@ -12,7 +12,7 @@ function fixture(project: Project = 'website'): Analysis {
   }
 }
 
-for (const width of [1280, 768, 390, 320]) {
+for (const width of [1440, 1280, 768, 390, 320]) {
   test('Sample workspace at ' + width, async ({ page }, info) => {
     const apiCalls: string[] = []
     await page.route('**/api/analyze', route => {
@@ -131,7 +131,8 @@ test('capacity errors keep the full input and never resubmit automatically', asy
       : { status: 422, json: { code: 'provider_size' } })
   })
   await page.goto('/')
-  await expect(page.getByText(/Google Gemini/)).toBeVisible()
+  await expect(page.getByText(/xKiro or Groq/)).toBeVisible()
+  await expect(page.getByText(/Google Gemini/)).toHaveCount(0)
   const text = '😀'.repeat(9999) + 'X'
   const input = page.locator('#request')
   await input.fill(text + 'Y')
@@ -147,4 +148,87 @@ test('capacity errors keep the full input and never resubmit automatically', asy
   await expect(page.getByRole('alert')).toContainText('shorten')
   await expect(input).toHaveValue(text)
   expect(calls).toBe(2)
+})
+
+test('unverified response gives manual retry timing without losing edits', async ({ page }) => {
+  let calls = 0
+  await page.route('**/api/analyze', route => ++calls === 1
+    ? route.fulfill({ json: fixture('website') })
+    : route.fulfill({ status: 502, json: {
+      code: 'invalid_analysis', retry_after_seconds: 59, message: 'untrusted provider message',
+    } }))
+  await page.goto('/')
+  await page.getByText('Try Sample').click()
+  await page.getByRole('button', { name: 'Analyze Request' }).click()
+  await page.getByText('Brief & checklist').first().click()
+  await page.locator('#draft').fill('Preserve this manual edit')
+  await page.getByRole('combobox').selectOption('general')
+  await expect(page.getByRole('alert')).toContainText('could not be verified')
+  await expect(page.getByRole('alert')).toContainText('59 seconds')
+  await expect(page.getByRole('alert')).not.toContainText('untrusted')
+  await expect(page.locator('#draft')).toHaveValue('Preserve this manual edit')
+  await expect(page.getByRole('combobox')).toHaveValue('auto')
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
+  expect(calls).toBe(2)
+})
+
+test('keyboard navigation, reduced motion and exact overlapping evidence', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const text = '😀 logo, design.'
+  const data = fixture('general')
+  data.findings = data.findings.slice(0, 2)
+  data.findings[0].evidence = [{ start: 3, end: 8, quote: 'logo,' }]
+  data.findings[1].evidence = [{ start: 7, end: 15, quote: ', design' }]
+  data.questions = []
+  await page.route('**/api/analyze', route => route.fulfill({ json: data }))
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto('/')
+  await page.keyboard.press('Tab')
+  const type = page.getByRole('combobox', { name: 'Project type' })
+  await expect(type).toBeFocused()
+  await expect(type).toHaveCSS('outline-style', 'solid')
+  await type.selectOption('general')
+  await expect(page.locator('.sheet')).toHaveCSS('animation-name', 'none')
+  await page.getByRole('textbox', { name: 'Client request' }).fill(text)
+  await page.getByRole('button', { name: 'Analyze Request' }).press('Enter')
+  await expect(page.locator('.workspace')).toHaveCSS('animation-name', 'none')
+  const source = page.locator('.source-text')
+  expect(await source.textContent()).toBe('“' + text + '”')
+  expect(await source.locator('button').allTextContents()).toEqual(['logo', ' design'])
+  const group = page.getByRole('button', { name: 'Confirmed 2 of 2' })
+  await group.press('Space')
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+  await source.getByRole('button', { name: 'logo' }).press('Enter')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('#finding-page_count')).toHaveClass(/selected/)
+  await expect(page.locator('#finding-page_count')).toContainText('“logo,”')
+})
+
+test('clipboard actions and responsive title survive resizing', async ({ page }) => {
+  await page.addInitScript(() => {
+    let contents = ''
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (text: string) => { contents = text },
+      readText: async () => contents,
+    } })
+  })
+  await page.route('**/api/analyze', route => route.fulfill({ json: fixture() }))
+  await page.goto('/')
+  await page.evaluate(value => navigator.clipboard.writeText(value), sample)
+  await page.getByRole('button', { name: 'Paste Request' }).click()
+  await expect(page.locator('#request')).toHaveValue(sample)
+  await page.getByRole('button', { name: 'Analyze Request' }).click()
+  const title = page.getByRole('heading', { level: 1 })
+  await expect(title).toHaveText('5-Page Website Brief')
+  for (const width of [1440, 1100, 1024, 768, 767, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(page.getByRole('combobox')).toHaveCount(1)
+    expect(await title.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+  await page.getByRole('button', { name: 'Copy all (1)' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Which pages?')
+  await page.locator('#draft').fill('Edited scope')
+  await page.getByRole('button', { name: 'Copy Brief' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Edited scope')
 })

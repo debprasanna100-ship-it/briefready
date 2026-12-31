@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { decisions, statuses, type Analysis, type Finding, type Status } from './api'
+import { sample } from './sample'
 
 const labels = { confirmed: 'Confirmed', unclear: 'Unclear', missing: 'Missing' }
 
-export function Badge({ status }: { status: Status }) {
+export function Badge({ status, count }: { status: Status; count?: number }) {
   return <span className={'badge ' + status}>
     <span aria-hidden="true">{{ confirmed: '✓', unclear: '◷', missing: '!' }[status]}</span>
-    {labels[status]}
+    {labels[status]}{count !== undefined && ` · ${count}`}
   </span>
 }
 
@@ -26,7 +27,8 @@ export function SourceText({ text, items, active, select }: {
     while (spans[index]?.start === start) open.add(spans[index++])
     const matches = [...new Set([...open].map(s => s.item))]
     const quote = text.slice(start, end)
-    if (!matches.length) { parts.push(quote); continue }
+    // Overlaps can leave punctuation between ranges. Keep it in the text flow.
+    if (!matches.length || /^[\s\p{P}]+$/u.test(quote)) { parts.push(quote); continue }
     const selected = matches.findIndex(f => f.id === active)
     const item = matches[selected] ?? matches[0]
     const style = item.status + (active === item.id ? ' selected' : '')
@@ -40,7 +42,7 @@ export function SourceText({ text, items, active, select }: {
 
 function Copy({ text, label }: { text: string; label: string }) {
   const [feedback, setFeedback] = useState('')
-  return <button onClick={async () => {
+  return <button className="copy" aria-live="polite" onClick={async () => {
     try {
       await navigator.clipboard.writeText(text)
       setFeedback('Copied')
@@ -51,22 +53,27 @@ function Copy({ text, label }: { text: string; label: string }) {
   }}>{feedback || label}</button>
 }
 
-function Clarify({ result }: { result: Analysis }) {
+function Clarify({ result, expanded, toggle }: {
+  result: Analysis; expanded: boolean; toggle: () => void
+}) {
   const { questions, findings } = result
   return <section className="card clarify" id="clarify">
     <div className="row subhead">
-      <h2><i />What to clarify</h2>
+      <h2><button aria-expanded={expanded} onClick={toggle}>What to clarify ({questions.length})</button></h2>
       {!!questions.length && <Copy label={'Copy all (' + questions.length + ')'} text={questions.map(q => q.text).join('\n')} />}
     </div>
+    <div hidden={!expanded}>
+    <p className="tip">Great projects begin with better questions.</p>
     {!questions.length && <p>No outstanding questions.</p>}
     {questions.map((q, index) => {
       const related = findings.filter(f => q.finding_ids.includes(f.id))
       const status = related[0]?.status ?? 'unclear'
       return <div key={index} className="row question">
-        <div><strong className={status}>{q.priority} priority · {related.map(f => f.label).join(', ')}</strong><p>{q.text}</p></div>
+        <div><strong className={status}>#{index + 1} · {q.priority} priority · {related.map(f => f.label).join(', ')}</strong><p>{q.text}</p></div>
         <Copy label="Copy" text={q.text} />
       </div>
     })}
+    </div>
   </section>
 }
 
@@ -92,8 +99,10 @@ function Brief({ initial }: { initial: Analysis['draft'] }) {
   </section>
 }
 
-export function Workspace({ result, text, notice }: { result: Analysis; text: string; notice: ReactNode }) {
+export function Workspace({ result, text, notice, typeControl }: { typeControl: ReactNode; result: Analysis; text: string; notice: ReactNode }) {
   const [active, setActive] = useState('')
+  const [showQuestions, setShowQuestions] = useState(true)
+  const [collapsed, setCollapsed] = useState<Status[]>([])
   const [tab, setTab] = useState('known')
   const [section, setSection] = useState('source')
   const { findings, readiness } = result
@@ -101,35 +110,44 @@ export function Workspace({ result, text, notice }: { result: Analysis; text: st
   function select(id: string, target: string) {
     setTab('known')
     setActive(id)
-    setSection(target === 'source' ? 'source' : 'known')
+    if (target === 'clarify') setShowQuestions(true)
+    const status = findings.find(f => f.id === id)?.status
+    setCollapsed(previous => previous.filter(s => s !== status))
+    setSection(target.startsWith('finding-') ? 'known' : target)
     requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ block: 'nearest' }))
   }
   return <>
     <div className="meter">
-      <div className="wrap row">
+      <div className="wrap summary">
+        {typeControl}
         {readiness ? <>
           <strong className="desktop">Website Project Readiness</strong>
-          <strong>{readiness.confirmed}/{readiness.total} confirmed ({readiness.percent}%)</strong>
+          <strong className="score">{readiness.confirmed}/{readiness.total} <span className="sr">confirmed</span> ({readiness.percent}%)</strong>
           <div className="segments" aria-label={statuses.map(s => scored.filter(f => f.status === s).length + ' ' + s).join(', ')} role="img">
             {scored.map(f => <span key={f.id} className={f.status} />)}
           </div>
-          <span className="desktop">Decision completion, not AI confidence</span>
+          <div className="counts">{statuses.map(status =>
+            <strong className={status} key={status}>{scored.filter(f => f.status === status).length} {labels[status]}</strong>)}</div>
+          <span className="explain">Decision completion, not AI confidence.</span>
         </> : <strong>General review</strong>}
       </div>
     </div>
     {notice && <div className="wrap">{notice}</div>}
     <nav className="mobile">
       {Object.entries({ source: 'Client request', known: 'What we know', clarify: 'Clarify', brief: 'Brief' }).map(([id, label]) =>
-        <a key={id} href={'#' + id} className={section === id ? 'current' : ''} onClick={() => setSection(id)}>{label}</a>)}
+        <a key={id} href={'#' + id} aria-current={section === id ? 'location' : undefined} className={section === id ? 'current' : ''} onClick={() => {
+          setSection(id)
+          if (id === 'clarify') setShowQuestions(true)
+        }}>{label}</a>)}
     </nav>
     <main className="wrap workspace">
       <div className="left">
         <section className="card source" id="source">
-          <div className="row"><h2>Client request</h2><span className="small">{Array.from(text).length} / 10,000<span className="desktop"> characters</span></span></div>
+          <div className="row"><h2>Client request {text === sample && <span className="tag">Mock input</span>}</h2><span className="small">{Array.from(text).length} / 10,000<span className="desktop"> characters</span></span></div>
           <SourceText text={text} items={findings} active={active} select={id => select(id, 'finding-' + id)} />
-          <p className="desktop">Select any underlined phrase or requirement on the right to link evidence.</p>
+          <p className="desktop">Select an underlined phrase or finding to highlight matching source evidence.</p>
         </section>
-        <Clarify result={result} />
+        <Clarify result={result} expanded={showQuestions} toggle={() => setShowQuestions(!showQuestions)} />
       </div>
       <div className={'results card show-' + tab}>
         <div className="tabs desktop">
@@ -140,16 +158,24 @@ export function Workspace({ result, text, notice }: { result: Analysis; text: st
           <h2 className="mobile">What we know ({findings.length})</h2>
           {statuses.map(status => {
             const group = findings.filter(f => f.status === status)
+            const expanded = group.length > 0 && !collapsed.includes(status)
             return <div className="group" key={status}>
-              <div className="desktop row"><h3>{labels[status]}</h3><strong className={status}>{group.length} of {findings.length}</strong></div>
+              <h3><button disabled={!group.length} aria-expanded={expanded} onClick={() => setCollapsed(expanded
+                ? [...collapsed, status] : collapsed.filter(s => s !== status))}>
+                {{ confirmed: 'Confirmed', unclear: 'Unclear or ambiguous', missing: 'Missing evidence' }[status]}
+                <span className={status}>{group.length} of {findings.length}</span>
+              </button></h3>
+              <div className="entries" hidden={!expanded}>
               {group.map(f => <button key={f.id} id={'finding-' + f.id}
-                className={'finding' + (active === f.id ? ' selected' : '')}
+                className={'finding ' + status + (active === f.id ? ' selected' : '')}
                 onClick={() => select(f.id, f.evidence.length ? 'source' : 'clarify')}>
                 <span className="row">{f.label}<Badge status={status} /></span>
-                {f.evidence.length ? <>{f.reason} <span className="desktop">Source: </span>
-                  <b>{[...new Set(f.evidence.map(e => '“' + e.quote + '”'))].join(', ')}</b></>
+                {f.evidence.length ? <>{f.reason}
+                  <span className="quotes">{[...new Set(f.evidence.map(e => e.quote))].map(quote =>
+                    <b key={quote}>“{quote}”</b>)}</span></>
                   : <><b>No source evidence</b> — {f.reason}</>}
               </button>)}
+              </div>
             </div>
           })}
         </section>

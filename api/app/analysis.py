@@ -4,9 +4,11 @@ import asyncio
 import logging
 import time
 
-from . import limits, provider
+from pydantic import ValidationError
+
+from . import hybrid, limits, provider, rules
 from .drafts import build_draft
-from .evidence import check_website, review
+from .evidence import EvidenceError, check_website, review
 from .schemas import AnalysisRequest, AnalysisResponse, ModelAnalysis
 from .scoring import readiness
 
@@ -14,7 +16,18 @@ PRIORITIES = {"high": 0, "medium": 1, "low": 2}
 
 
 class InvalidAnalysis(Exception):
-    pass
+    def __init__(self, seconds: int | None = None):
+        self.seconds = seconds
+
+
+def rejection_category(exc: Exception, stage: str) -> str:
+    if isinstance(exc, (hybrid.ReviewError, EvidenceError)):
+        return exc.category
+    if isinstance(exc, provider.Incomplete):
+        return "incomplete_output"
+    if isinstance(exc, ValidationError):
+        return "candidate_schema" if stage == "provider" else "response_schema"
+    return "invalid_payload" if stage == "provider" else "reconciliation"
 
 
 def assemble(request: AnalysisRequest, data: ModelAnalysis) -> AnalysisResponse:
@@ -43,48 +56,62 @@ def assemble(request: AnalysisRequest, data: ModelAnalysis) -> AnalysisResponse:
 
 async def run(request: AnalysisRequest, address: str = "local") -> AnalysisResponse:
     ledger = limits.ledger
-    if not provider.key("groq"):
-        raise provider.AnalysisUnavailable
+    primary = provider.primary()
     async with asyncio.timeout(30):
-        with ledger.admit(address) as ticket:
-            name = ledger.route()
+        # Even a loopback peer can be a reverse proxy. HTTP always uses public
+        # caps. Only the separate local evaluator can opt into development limits.
+        with ledger.admit(address, public=True) as ticket:
+            observations = rules.extract_website(request.text) if request.mode != "general" else None
+            name = ledger.route(primary)
             correction = None
             reason = "upstream_hold" if name == "gemini" else "primary"
             for attempt in (1, 2):
-                call = provider.prepare(name, request, correction)
+                call = provider.prepare(name, request, correction, observations=observations)
                 try:
-                    row = ledger.reserve(ticket, call)
-                except provider.RateLimited:
+                    row = ledger.reserve(ticket, call, public=True)
+                except (provider.RateLimited, provider.TooLarge) as blocked:
                     if correction:
-                        raise InvalidAnalysis from None
+                        raise InvalidAnalysis(getattr(blocked, "seconds", None)) from None
                     raise
                 failure = None
+                stage = "provider"
                 started = time.monotonic()
                 try:
-                    data = await provider.fetch(call)
-                    return assemble(request, data)
+                    candidate = await provider.fetch(call)
+                    stage = "reconcile"
+                    return hybrid.reconcile(request, observations, candidate)
                 except (provider.Throttled, provider.Temporary, TimeoutError) as exc:
                     failure = exc
-                    if attempt == 2 or name == "gemini" or not limits.enabled():
+                    if attempt == 2 or name != "groq" or not limits.gemini_enabled():
                         raise
                     name = "gemini"
-                except ValueError as exc:
+                except (ValueError, provider.Incomplete) as exc:
                     failure = exc
-                    if attempt == 2 or name == "gemini":
-                        raise InvalidAnalysis from None
-                    correction = str(exc) if type(exc) is ValueError else "Follow the supplied schema."
+                    call.category = rejection_category(exc, stage)
                 except BaseException as exc:
                     failure = exc
                     raise
                 finally:
                     ledger.finish(row, call, failure)
                     outcome = type(failure).__name__ if failure else "verified"
-                    logging.getLogger("briefready").info(
-                        "request=%s model=%s attempt=%d route=%s ms=%d outcome=%s "
+                    logging.getLogger("briefready").log(
+                        logging.WARNING if failure else logging.INFO,
+                        "request=%s provider=%s model=%s attempt=%d route=%s ms=%d outcome=%s stage=%s "
                         "http=%s finish=%s category=%s",
-                        ticket, provider.MODEL if call.name == "groq" else provider.HELIUM,
-                        attempt, reason, (time.monotonic()-started)*1000, outcome,
+                        ticket, call.name, call.payload.get("model", provider.HELIUM),
+                        attempt, reason, (time.monotonic()-started)*1000, outcome, stage,
                         call.status, call.finish, call.category,
                     )
                     reason = outcome
+                if isinstance(failure, (ValueError, provider.Incomplete)):
+                    # Reconcile usage first. Never sleep through the shared deadline or
+                    # reserve an ineligible correction just to learn the retry delay.
+                    delay = ledger.retry_delay(ticket, call, public=True)
+                    if delay or attempt == 2 or name != "groq" or isinstance(failure, provider.Incomplete):
+                        logging.getLogger("briefready").warning(
+                            "request=%s correction=skipped category=%s retry_after=%s",
+                            ticket, call.category, delay or None,
+                        )
+                        raise InvalidAnalysis(delay or None)
+                    correction = "Follow the schema and review every requested ID with exact evidence."
 

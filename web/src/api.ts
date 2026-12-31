@@ -61,10 +61,12 @@ export async function analyzeRequest(text: string, mode: Mode, signal: AbortSign
       throw new Error('The full request exceeds current capacity. Please shorten it. Your edits are still here.')
     }
     const delay = result?.retry_after_seconds
-    if (response.status === 429 && Number.isInteger(delay) && delay > 0) {
+    const unverified = response.status === 502 && result?.code === 'invalid_analysis'
+    if ((response.status === 429 || unverified) && Number.isInteger(delay) && delay > 0) {
       const when = delay <= 120 ? 'in ' + delay + ' seconds' :
         'after ' + new Date(Date.now() + delay * 1000).toLocaleString()
-      throw new Error('Please try again ' + when + '. Your request and edits are still here.')
+      const explanation = unverified ? 'The analysis could not be verified. ' : ''
+      throw new Error(explanation + 'Please try again ' + when + '. Your request and edits are still here.')
     }
     throw new Error(errors[response.status] || 'The server could not analyze this request.')
   }

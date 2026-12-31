@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/plus-jakarta-sans'
 import './style.css'
-import { findings, sample } from './sample'
+import { sample } from './sample'
 import { analyzeRequest, type Analysis, type Mode, type Project } from './api'
-import { Badge, SourceText, Workspace } from './Workspace'
+import { Badge, Workspace } from './Workspace'
 
 function Example({ project }: { project: Project }) {
   return <aside className="example" aria-label="Example transformation">
@@ -14,23 +14,30 @@ function Example({ project }: { project: Project }) {
       {project === 'website' && <span>Website readiness: Not yet analyzed</span>}
     </div>
     <div className="illustration">
-      <div className="message">
-        <div className="small">Example client message <i /></div>
-        <SourceText text={sample} items={findings} />
+      <div className="steps small">
+        <span>Scattered<span className="desktop"> notes</span></span><span>Verified</span><span>Ready brief</span>
       </div>
-      <svg className="arrow" width="64" height="36" viewBox="0 0 64 36" fill="none" aria-hidden="true">
-        <path d="M12 4C26 5 35 13 33 29" stroke="#4338CA" strokeWidth="1.85" strokeLinecap="round" strokeDasharray="2.5 2.5"/>
-        <path d="M27.5 24.5C30 27 32 29.5 33 31C34.5 29 37 26.5 39.5 24" stroke="#4338CA" strokeWidth="1.85" strokeLinecap="round"/>
-        <circle cx="46" cy="14" r="3" fill="#14B8A6"/>
+      <div className="layers">
+        <div className="message">
+          <div className="row small">Mock café request <span className="tag">Raw message</span></div>
+          <div className="source-text">“Hey, we need a <mark className="unclear">five-page website</mark>… <mark className="unclear">maybe six pages</mark>.
+            Please <mark className="unclear">follow the style of the reference websites</mark>… <mark className="confirmed">Our designer will supply the logo</mark>.
+            We need the <mark className="confirmed">first draft by February 10</mark>…”</div>
+        </div>
+      </div>
+      <svg className="arrow" width="112" height="32" viewBox="0 0 112 32" aria-hidden="true">
+        <path fill="#c4b5fd" d="M4 3l12 3-4 7-12-4zm18 6 13-3-3 10-14 1z"/>
+        <path fill="#6366f1" d="M42 5l16 4-6 10-14-6zM66 11l15 4-5 9-15-4z"/>
+        <path fill="#14b8a6" d="M87 12l11 8-13 7z"/><path fill="#4f46e5" d="M98 20l11 6-13 4z"/>
       </svg>
       <div className="sheet folded">
-        <div className="row sheet-title"><strong><i />Example organized brief</strong><small>Example only</small></div>
-        <div className="row">5 pages &amp; client provides logo <Badge status="confirmed" /></div>
-        <div className="row">“Modern” style &amp; Jan 20 milestone <Badge status="unclear" /></div>
-        <div className="row">Exact page names &amp; approver <Badge status="missing" /></div>
+        <div className="row sheet-title"><img src="/favicon.svg" width="16" alt="" />Example organized brief<span className="tag">Mock example</span></div>
+        <div className="row">Logo, Feb 10 draft, approver <Badge status="confirmed" count={3} /></div>
+        <div className="row">Page count, final pages, style <Badge status="unclear" count={3} /></div>
+        <div className="row">Missing decisions <Badge status="missing" count={0} /></div>
       </div>
     </div>
-    <p className="desktop">Your own brief, readiness score, and follow-up questions appear after you analyze a request.</p>
+    <p><strong>Great projects begin with better questions.</strong> Your own brief, readiness score, and follow-up questions appear once you analyze a request.</p>
   </aside>
 }
 
@@ -120,26 +127,29 @@ function App() {
     {retry && <button onClick={() => analyze(retry)}>Retry</button>}
   </p>
 
+  const typeControl = <label className="type">
+    <span className="desktop">Project type</span>
+      <select aria-label="Project type" value={pending ?? mode} onChange={e => {
+        const next = e.target.value as Mode
+        if (review) void analyze(next)
+        else { resetRequest(); setMode(next) }
+      }}>
+        <option value="auto">{review ? (review.detected_type === 'website' ? 'Website' : 'General') + ' (Detected)' : 'Auto-detect'}</option>
+        <option value="website">Website</option>
+        <option value="general">General</option>
+      </select>
+    </label>
+
   return <>
     <header>
       <div className="wrap row top">
-        <div className="brand"><img src="/logo.svg" width="24" height="24" alt="" />
+        <div className="brand"><img src={review && compact ? "/favicon.svg" : "/logo.svg"} width={review && compact ? 20 : 28} height="24" alt="" />
           <span className={review ? 'desktop' : ''}>BriefReady</span>
-          {review && <strong>{project === 'general' ? 'Project Brief' :
-            (pageCount ? pageCount + '-Page ' : '') + 'Website Brief'}</strong>}
+          {review && <h1>{project === 'general' ? 'Project Brief' :
+            (pageCount ? pageCount + '-Page ' : '') + 'Website Brief'}</h1>}
         </div>
         <div className="actions">
-          <label className="type"><span className="desktop">Project type</span>
-            <select aria-label="Project type" value={pending ?? mode} onChange={e => {
-              const next = e.target.value as Mode
-              if (review) void analyze(next)
-              else { resetRequest(); setMode(next) }
-            }}>
-              <option value="auto">{review ? (review.detected_type === 'website' ? 'Website' : 'General') + ' (Detected)' : 'Auto'}</option>
-              <option value="website">Website</option>
-              <option value="general">General</option>
-            </select>
-          </label>
+          {(!compact || !review) && typeControl}
           {review ? <button onClick={() => {
             if (window.confirm('Start a new brief? This clears your current draft and checklist.')) {
               setReview(null)
@@ -151,12 +161,11 @@ function App() {
         </div>
       </div>
     </header>
-    {review ? <Workspace result={review} text={text} notice={notice} /> :
+    {review ? <Workspace typeControl={compact && typeControl} result={review} text={text} notice={notice} /> :
       <main className="wrap">
         <div className="intro">
-          <h1>Get clarity <br className="mobile" />before you start.</h1>
-          <p className="desktop">Turn messy client emails, Slack threads, or call notes into an organized brief with exact source highlights and clear follow-up questions.</p>
-          <p className="mobile">Turn messy client messages into organized, evidence-backed briefs.</p>
+          <h1>Less guessing. <span>More building.</span></h1>
+          <p>Turn scattered client conversations into clear, evidence-backed project briefs.</p>
         </div>
         <div className="new-grid">
           <section className="card editor">
@@ -168,13 +177,14 @@ function App() {
                 <button onClick={() => fill(sample)}>Try Sample</button>
               </div>
             </div>
+            {text === sample && <span className="tag">Mock request</span>}
             <textarea ref={input} id="request" rows={8} value={text} onChange={e => edit(e.target.value)}
               placeholder={compact ? 'Paste an email, Slack message, or call notes…'
-              : "Paste the client's email, message, or call notes here…\n\nFor example: “" + sample + "”"} />
+              : "Paste the client's email, message, or call notes here…\n\nFor example: “Hey, we need a five-page website for our new café: Home, Menu, About, Gallery and Contact. Actually, we might also need an online ordering page, so maybe six pages…”"} />
             {notice}
             <div className="row submit">
               <div><div className="small desktop">{count} / 10,000 characters</div>
-                <p>Groq analyzes your text. Google Gemini may receive it during temporary outages or rate limits.</p></div>
+                <p>Your text goes to the configured AI provider, xKiro or Groq. Remove sensitive details first.</p></div>
               <button className="primary" disabled={!!pending} onClick={() => analyze(mode)}>Analyze Request <span aria-hidden="true">→</span></button>
             </div>
           </section>
